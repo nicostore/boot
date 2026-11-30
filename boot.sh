@@ -21,6 +21,28 @@ export HOME="${HOME:-/root}"
 export DEBIAN_FRONTEND=noninteractive
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
+# Muat PATH instalasi Hermes/nvm secara otomatis di shell non-interaktif.
+# Cron/systemd/ssh 'host cmd' TIDAK membaca .bashrc, jadi kalau node/k mentejung
+# dari PATH, script gagal walau tool-nya terpasang. init_path() idempoten.
+init_path() {
+  [ -n "${HERMES_PATH_INIT:-}" ] && return 0
+  export HERMES_PATH_INIT=1
+  # node/npm/pnpm python dari ~/.hermes/tools (paling sering dipakai)
+  local d
+  for d in /root/.hermes/tools/*/bin /root/.hermes/tools/*; do
+    [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
+  done
+  if [ -s /root/.nvm/nvm.sh ]; then
+    . /root/.nvm/nvm.sh >/dev/null 2>&1 || true
+    local n
+    n="$(command -v node 2>/dev/null || true)"
+    [ -n "$n" ] && PATH="$(dirname "$n"):$PATH"
+  fi
+  case ":$PATH:" in *":/root/.local/bin:"*) ;; *) PATH="/root/.local/bin:$PATH" ;; esac
+  export PATH
+}
+init_path
+
 # OAuth app (dipakai device-flow login kalau rclone.conf belum ada di VPS baru).
 RCLONE_CONF="${RCLONE_CONF:-/root/.config/rclone/rclone.conf}"
 CLIENT_ID="${RCLONE_CLIENT_ID:-134267350051-n9s5vof5287npgq09ou8hq1uo30tsi4e.apps.googleusercontent.com}"
@@ -333,7 +355,7 @@ if [ "$DO_APT" = "1" ] && ! skip_if_done apt; then
   systemctl stop apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
   if ! apt_try apt-get update -qq; then warn "apt update gagal (lock/jaringan) — dilanjut, paket mungkin sudah ada"; fi
   if ! apt_try apt-get install -y -qq curl ca-certificates unzip git jq sqlite3 python3 python3-pip \
-          openssh-client tmux >/dev/null; then
+          pigz openssh-client tmux >/dev/null; then
     warn "apt install gagal — dilanjut; tool yang kurang akan kelihatan di cek terakhir"
   fi
   if [ "$DO_UPGRADE" = "1" ]; then say "apt upgrade"; apt_try apt-get upgrade -y -qq >/dev/null || warn "apt upgrade dilewati"; fi
