@@ -48,7 +48,8 @@ RCLONE_CONF="${RCLONE_CONF:-/root/.config/rclone/rclone.conf}"
 CLIENT_ID="${RCLONE_CLIENT_ID:-134267350051-n9s5vof5287npgq09ou8hq1uo30tsi4e.apps.googleusercontent.com}"
 CLIENT_SECRET="${RCLONE_CLIENT_SECRET:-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}"
 SCOPE="https://www.googleapis.com/auth/drive.file"
-HOURLY_DIR="hermes-backups"
+REMOTE="${BACKUP_REMOTE:-b2}"
+HOURLY_DIR="${BACKUP_DIR:-hermes-backups-kodev/hermes}"
 HERMES_HOME="${HERMES_HOME:-/root/.hermes}"
 
 MODE=""; SOURCE=""; LINK=""; LINK2=""; ROOT_PASS=""; RESET_STATE=0
@@ -98,7 +99,7 @@ setup_xrouter() {
       echo "   [dry] unduh XROUTER-DEPS.tar.zst dari Drive"
     else
       mkdir -p "$(dirname "$DEPS_BUNDLE")"
-      "$RCLONE" --config "$RCLONE_CONF" copy "gdrive:$HOURLY_DIR/XROUTER-DEPS.tar.zst" "$(dirname "$DEPS_BUNDLE")" >/dev/null 2>&1 || true
+      "$RCLONE" --config "$RCLONE_CONF" copy "$REMOTE:$HOURLY_DIR/XROUTER-DEPS.tar.zst" "$(dirname "$DEPS_BUNDLE")" >/dev/null 2>&1 || true
     fi
   fi
   if [ -s "$DEPS_BUNDLE" ] && { [ ! -d /opt/xrouter/node_modules/next/dist/bin ] || [ ! -f /opt/xrouter/.next/BUILD_ID ]; }; then
@@ -435,10 +436,24 @@ PY
   done
 }
 
+ensure_b2() {
+  rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1 && return 0
+  say "kredensial B2 belum ada — ambil dari Backblaze → Application Keys"
+  printf '   keyID         : '; read -r BK_ID
+  printf '   applicationKey: '; read -r BK_KEY
+  [ -n "$BK_ID" ] && [ -n "$BK_KEY" ] || die "keyID/applicationKey kosong"
+  rclone --config "$RCLONE_CONF" config create b2 b2 account="$BK_ID" key="$BK_KEY" hard_delete=true >/dev/null 2>&1 \
+    || die "gagal menyimpan kredensial B2"
+  chmod 600 "$RCLONE_CONF" 2>/dev/null || true
+  rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1 \
+    || die "kredensial tersimpan tapi bucket tidak terbaca — cek keyID/applicationKey"
+  echo "   B2 OK"
+}
+
 pull_via_rclone() {
   local pat="$1"
-  say "unduh archive dari Drive: $pat"
-  rclone --config "$RCLONE_CONF" copy "gdrive:$HOURLY_DIR/" "$TMP_ARCH/" \
+  say "unduh archive dari $REMOTE: $pat"
+  rclone --config "$RCLONE_CONF" copy "$REMOTE:$HOURLY_DIR/" "$TMP_ARCH/" \
       --include "$pat" --include "${pat%.tar.gz}.sha256" --stats-one-line 2>&1 | tail -2
 }
 
@@ -460,10 +475,13 @@ need_hermes=0; need_root=0
 { [ "$MODE" = "root" ]   || [ "$MODE" = "both" ]; } && need_root=1
 
 if [ "$SOURCE" = "login" ]; then
-  if [ ! -s "$RCLONE_CONF" ] || ! rclone --config "$RCLONE_CONF" lsf "gdrive:$HOURLY_DIR/" >/dev/null 2>&1; then
-    login_google
-  fi
-  say "isi folder Drive:"; rclone --config "$RCLONE_CONF" lsf "gdrive:$HOURLY_DIR/" | sed 's/^/   /'
+  case "$REMOTE" in
+    b2*) ensure_b2 ;;
+    *)   if [ ! -s "$RCLONE_CONF" ] || ! rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1; then
+           login_google
+         fi ;;
+  esac
+  say "isi folder $REMOTE:; rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" | sed 's/^/   /'
   [ "$need_hermes" = "1" ] && pull_via_rclone 'hermes-backup-*.tar.gz'
   [ "$need_root" = "1" ]   && pull_via_rclone 'root-backup-*.tar.gz'
 else
