@@ -481,7 +481,8 @@ if [ "$SOURCE" = "login" ]; then
            login_google
          fi ;;
   esac
-  say "isi folder $REMOTE:; rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" | sed 's/^/   /'
+  say "isi folder $REMOTE:"
+  rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" | sed 's/^/   /'
   [ "$need_hermes" = "1" ] && pull_via_rclone 'hermes-backup-*.tar.gz'
   [ "$need_root" = "1" ]   && pull_via_rclone 'root-backup-*.tar.gz'
 else
