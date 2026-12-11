@@ -50,7 +50,7 @@ CLIENT_SECRET="${RCLONE_CLIENT_SECRET:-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}"
 SCOPE="https://www.googleapis.com/auth/drive.file"
 REMOTE="${BACKUP_REMOTE:-gdrive}"
 RCLONE="${RCLONE:-rclone}"
-HOURLY_DIR="${BACKUP_DIR:-hermes-backups-kodev/hermes}"
+HOURLY_DIR="${BACKUP_DIR:-hermes-backups-daily}"
 HERMES_HOME="${HERMES_HOME:-/root/.hermes}"
 
 MODE=""; SOURCE=""; LINK=""; LINK2=""; ROOT_PASS=""; RESET_STATE=0
