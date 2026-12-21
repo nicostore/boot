@@ -11,6 +11,7 @@
 # Pilihan:
 #   --fast            lewati apt upgrade + setup-tools (paling cepat)
 #   --mode hermes|root|both    --source login|link    --link <url>
+#   --code '<URL 127.0.0.1 yang kamu copy setelah approve>'   (kredensial Drive)
 #   --fix-xrouter     hanya siapkan/hidupkan xrouter + tunnel (idempoten, aman diulang)
 #   --dry             bareng --fix-xrouter: cuma melaporkan, tidak mengubah sistem
 #   --selftest        uji parser, tidak mengubah sistem
@@ -45,15 +46,14 @@ init_path
 
 # OAuth app (dipakai device-flow login kalau rclone.conf belum ada di VPS baru).
 RCLONE_CONF="${RCLONE_CONF:-/root/.config/rclone/rclone.conf}"
-CLIENT_ID="${RCLONE_CLIENT_ID:-134267350051-n9s5vof5287npgq09ou8hq1uo30tsi4e.apps.googleusercontent.com}"
-CLIENT_SECRET="${RCLONE_CLIENT_SECRET:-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}"
+CLIENT_ID="${RCLONE_CLIENT_ID:-134267350051-5b5gm965bfra0dfmdh77c0i72kl2sc32.apps.googleusercontent.com}"
+CLIENT_SECRET="${RCLONE_CLIENT_SECRET:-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}"
 SCOPE="https://www.googleapis.com/auth/drive.file"
 REMOTE="${BACKUP_REMOTE:-gdrive}"
-RCLONE="${RCLONE:-rclone}"
-HOURLY_DIR="${BACKUP_DIR:-hermes-backups-daily}"
+HOURLY_DIR="${BACKUP_DIR:-hermes-backups}"
 HERMES_HOME="${HERMES_HOME:-/root/.hermes}"
 
-MODE=""; SOURCE=""; LINK=""; LINK2=""; ROOT_PASS=""; RESET_STATE=0
+MODE=""; SOURCE=""; LINK=""; LINK2=""; ROOT_PASS=""; RESET_STATE=0; GD_CODE=""
 DO_UPGRADE=1; DO_APT=1; DO_TOOLS=1; DO_CRON=1; FIX_XR=0; DRY=0; TMP_ARCH="/root"
 
 say()  { printf '\n\033[1;36m==>\033[0m %s\n' "$*"; }
@@ -166,15 +166,6 @@ setup_xrouter() {
   fi
 
   if [ -f /etc/systemd/system/cloudflared-xrouter.service ]; then
-    if ! command -v cloudflared >/dev/null; then
-      if [ "$DRY" = "1" ]; then
-        echo "   [dry] akan install cloudflared ke /usr/local/bin"
-      else
-        curl -fsSL -o /usr/local/bin/cloudflared \
-          https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-          && chmod +x /usr/local/bin/cloudflared && echo "   cloudflared: terpasang"
-      fi
-    fi
     # Archive lama bisa membawa unit dengan token tunnel lama (cf_tunnel_token,
     # tunnel yang tidak lagi punya route hostname -> domain 530 walau service
     # aktif, kejadian 11 Des 2026). Kalau file token tunnel yang benar ada,
@@ -186,6 +177,15 @@ setup_xrouter() {
       systemctl daemon-reload
       echo "   tunnel xrouter : token unit diarahkan ke cf_tunnel_token_xrouter_new"
     fi
+    if ! command -v cloudflared >/dev/null; then
+      if [ "$DRY" = "1" ]; then
+        echo "   [dry] akan install cloudflared ke /usr/local/bin"
+      else
+        curl -fsSL -o /usr/local/bin/cloudflared \
+          https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+          && chmod +x /usr/local/bin/cloudflared && echo "   cloudflared: terpasang"
+      fi
+    fi
     if [ "$DRY" = "1" ]; then
       echo "   [dry] akan start cloudflared-xrouter"
     elif systemctl enable --now cloudflared-xrouter.service >/dev/null 2>&1; then
@@ -193,6 +193,9 @@ setup_xrouter() {
     else
       warn "tunnel xrouter gagal start"
     fi
+    # Service aktif belum berarti route benar (token tunnel salah tetap "active"
+    # tapi domain 530). Cek domainnya langsung; 307/401 = route hidup.
+    [ "$DRY" = "1" ] || echo "   domain xrouter : HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://xrouter.nikonabena.my.id/ 2>/dev/null || echo 000) (307 = sehat, 530 = token/route tunnel salah)"
   fi
 }
 
@@ -206,9 +209,6 @@ final_check() {
   echo "   xrouter lokal  : HTTP $xr (port 20128)"
   [ -f /etc/systemd/system/cloudflared-xrouter.service ] && \
     echo "   tunnel xrouter : $(systemctl is-active cloudflared-xrouter 2>/dev/null || echo unknown)"
-  # Service aktif belum berarti route benar (token tunnel salah tetap "active"
-  # tapi domain 530). Cek domainnya langsung; 307/401 = route hidup.
-  echo "   domain xrouter : HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://xrouter.nikonabena.my.id/ 2>/dev/null || echo 000) (307 = sehat, 530 = token/route tunnel salah)"
   bot="$(grep -E '^TELEGRAM_BOT_TOKEN=' "$HERMES_HOME/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"' " || true)"
   if [ -n "$bot" ]; then
     curl -s --max-time 10 "https://api.telegram.org/bot${bot}/getMe" 2>/dev/null | python3 -c "
@@ -264,6 +264,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --mode)   MODE="${2:-}";   shift 2 ;;
     --source) SOURCE="${2:-}"; shift 2 ;;
+    --code)   GD_CODE="${2:-}"; shift 2 ;;
     --link)   LINK="${2:-}"; SOURCE="link"; shift 2 ;;
     --pass)   ROOT_PASS="${2:-}"; shift 2 ;;
     --dest)   TMP_ARCH="${2:-/root}"; shift 2 ;;
@@ -455,18 +456,55 @@ PY
   done
 }
 
-ensure_b2() {
+# Tukar URL gagal (http://127.0.0.1:53682/?code=...) jadi refresh token.
+# Dipakai karena device-flow TIDAK bisa untuk client tipe Desktop app.
+exchange_code() { # $1 = URL yang user copy dari address bar
+  local url="$1" code rt at exp conf="${RCLONE_CONF:-/root/.config/rclone/rclone.conf}"
+  code="$(printf '%s' "$url" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')"
+  [ -n "$code" ] || die "URL tidak memuat ?code= — salin ulang URL lengkap dari address bar"
+  local tok
+  tok="$(curl -s -X POST https://oauth2.googleapis.com/token \
+        -d client_id="$CLIENT_ID" -d client_secret="$CLIENT_SECRET" \
+        -d code="$code" -d grant_type=authorization_code \
+        --data-urlencode "redirect_uri=http://127.0.0.1:53682/")"
+  rt="$(printf '%s' "$tok" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("refresh_token",""))' 2>/dev/null || true)"
+  at="$(printf '%s' "$tok" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true)"
+  exp="$(printf '%s' "$tok" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("expires_in",3600))' 2>/dev/null || echo 3600)"
+  [ -n "$rt" ] && [ -n "$at" ] || die "tukar code gagal: $tok"
+  mkdir -p "$(dirname "$conf")"; chmod 700 "$(dirname "$conf")"
+  python3 - "$conf" "$CLIENT_ID" "$CLIENT_SECRET" "$rt" "$at" "$exp" <<'PY'
+import json, sys, datetime
+conf, cid, csec, rt, at, exp = sys.argv[1:7]
+tok = {"access_token": at, "token_type": "Bearer", "refresh_token": rt,
+       "expiry": (datetime.datetime.utcnow() + datetime.timedelta(seconds=int(exp) - 60)).isoformat() + "Z"}
+open(conf, "w").write("[gdrive]\ntype = drive\nscope = drive.file\nclient_id = %s\nclient_secret = %s\ntoken = %s\n"
+                      % (cid, csec, json.dumps(tok)))
+PY
+  chmod 600 "$conf"
+  say "token Drive tersimpan -> $conf"
+}
+
+consent_url() { # cetak URL consent untuk client Desktop app
+  printf 'https://accounts.google.com/o/oauth2/auth?client_id=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A53682%%2F&response_type=code&scope=https%%3A%%2F%%2Fwww.googleapis.com%%2Fauth%%2Fdrive.file&access_type=offline&prompt=consent\n' "$CLIENT_ID"
+}
+
+ensure_remote() { # kredensial Drive: kalau belum ada, tampilkan consent URL lalu minta URL hasil
   rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1 && return 0
-  say "kredensial B2 belum ada — ambil dari Backblaze → Application Keys"
-  printf '   keyID         : '; read -r BK_ID
-  printf '   applicationKey: '; read -r BK_KEY
-  [ -n "$BK_ID" ] && [ -n "$BK_KEY" ] || die "keyID/applicationKey kosong"
-  rclone --config "$RCLONE_CONF" config create b2 b2 account="$BK_ID" key="$BK_KEY" hard_delete=true >/dev/null 2>&1 \
-    || die "gagal menyimpan kredensial B2"
-  chmod 600 "$RCLONE_CONF" 2>/dev/null || true
-  rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1 \
-    || die "kredensial tersimpan tapi bucket tidak terbaca — cek keyID/applicationKey"
-  echo "   B2 OK"
+  if [ -n "${GD_CODE:-}" ]; then exchange_code "$GD_CODE"; fi
+  if [ -n "${GD_CODE:-}" ] && rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1; then return 0; fi
+  say "belum ada kredensial Drive yang sah"
+  echo "   Buka URL ini di browser, setujui, lalu SALIN url 127.0.0.1 yang gagal dibuka:"
+  echo "   $(consent_url)"
+  if [ -t 0 ]; then
+    printf '   tempel URL di sini (kosongkan untuk batal): '
+    read -r u || u=""
+    [ -n "$u" ] || return 1
+    exchange_code "$u"
+    rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1
+  else
+    say "jalankan ulang dengan: --code '<URL 127.0.0.1 yang kamu copy>'"
+    return 1
+  fi
 }
 
 pull_via_rclone() {
@@ -495,7 +533,7 @@ need_hermes=0; need_root=0
 
 if [ "$SOURCE" = "login" ]; then
   case "$REMOTE" in
-    b2*) ensure_b2 ;;
+    gdrive*) ensure_remote ;;
     *)   if [ ! -s "$RCLONE_CONF" ] || ! rclone --config "$RCLONE_CONF" lsf "$REMOTE:$HOURLY_DIR/" >/dev/null 2>&1; then
            login_google
          fi ;;
