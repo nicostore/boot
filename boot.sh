@@ -92,6 +92,10 @@ setup_xrouter() {
   npm_bin="$(dirname "$node")/npm"; [ -x "$npm_bin" ] || npm_bin="$(command -v npm || true)"
   if [ -z "$npm_bin" ]; then warn "npm tidak ketemu di samping node"; return 1; fi
 
+  # npm shebang-nya #!/usr/bin/env node -> node HARUS ada di PATH saat npm dipanggil.
+  # Jangan andalkan init_path/source .bashrc: export di sini supaya langkah ini mandiri.
+  export PATH="$(dirname "$node"):$PATH"
+
   # Paket siap-pakai (node_modules + .next) dari Drive -> tidak perlu npm install / npm run build
   DEPS_BUNDLE="/root/hermes-backup/out/xrouter-deps.tar.zst"
   command -v zstd >/dev/null || { if [ "$DRY" = "1" ]; then echo "   [dry] apt-get install zstd"; else apt-get install -y -qq zstd >/dev/null 2>&1 || true; fi; }
@@ -171,6 +175,17 @@ setup_xrouter() {
           && chmod +x /usr/local/bin/cloudflared && echo "   cloudflared: terpasang"
       fi
     fi
+    # Archive lama bisa membawa unit dengan token tunnel lama (cf_tunnel_token,
+    # tunnel yang tidak lagi punya route hostname -> domain 530 walau service
+    # aktif, kejadian 11 Des 2026). Kalau file token tunnel yang benar ada,
+    # arahkan unit ke sana sebelum start. Idempotent: unit yang sudah benar
+    # tidak berubah.
+    if [ "$DRY" != "1" ] && [ -f /root/.secrets/cf_tunnel_token_xrouter_new ] \
+       && grep -q 'cf_tunnel_token$' /etc/systemd/system/cloudflared-xrouter.service; then
+      sed -i 's|cf_tunnel_token$|cf_tunnel_token_xrouter_new|' /etc/systemd/system/cloudflared-xrouter.service
+      systemctl daemon-reload
+      echo "   tunnel xrouter : token unit diarahkan ke cf_tunnel_token_xrouter_new"
+    fi
     if [ "$DRY" = "1" ]; then
       echo "   [dry] akan start cloudflared-xrouter"
     elif systemctl enable --now cloudflared-xrouter.service >/dev/null 2>&1; then
@@ -191,6 +206,9 @@ final_check() {
   echo "   xrouter lokal  : HTTP $xr (port 20128)"
   [ -f /etc/systemd/system/cloudflared-xrouter.service ] && \
     echo "   tunnel xrouter : $(systemctl is-active cloudflared-xrouter 2>/dev/null || echo unknown)"
+  # Service aktif belum berarti route benar (token tunnel salah tetap "active"
+  # tapi domain 530). Cek domainnya langsung; 307/401 = route hidup.
+  echo "   domain xrouter : HTTP $(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://xrouter.nikonabena.my.id/ 2>/dev/null || echo 000) (307 = sehat, 530 = token/route tunnel salah)"
   bot="$(grep -E '^TELEGRAM_BOT_TOKEN=' "$HERMES_HOME/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"' " || true)"
   if [ -n "$bot" ]; then
     curl -s --max-time 10 "https://api.telegram.org/bot${bot}/getMe" 2>/dev/null | python3 -c "
