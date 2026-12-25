@@ -50,6 +50,7 @@ CLIENT_ID="${RCLONE_CLIENT_ID:-134267350051-5b5gm965bfra0dfmdh77c0i72kl2sc32.app
 CLIENT_SECRET="${RCLONE_CLIENT_SECRET:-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}"
 SCOPE="https://www.googleapis.com/auth/drive.file"
 REMOTE="${BACKUP_REMOTE:-gdrive}"
+RCLONE="${RCLONE:-rclone}"
 HOURLY_DIR="${BACKUP_DIR:-hermes-backups}"
 HERMES_HOME="${HERMES_HOME:-/root/.hermes}"
 
